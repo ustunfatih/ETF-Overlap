@@ -1,0 +1,41 @@
+name: Notify OpenBot on CI failure
+
+on:
+  workflow_run:
+    workflows: ["Refresh official ETF portfolios"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_branch == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Send signed webhook to OpenBot
+        env:
+          OPENBOT_SECRET: ${{ secrets.OPENBOT_WEBHOOK_SECRET }}
+          OPENBOT_URL: ${{ secrets.OPENBOT_WEBHOOK_URL }}
+          REPO: ${{ github.repository }}
+          WF: ${{ github.event.workflow_run.name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          set -euo pipefail
+          body=$(jq -cn --arg repo "$REPO" --arg wf "$WF" --arg run "$RUN_ID" --arg url "$RUN_URL" \
+            --arg br "$BRANCH" --arg sha "$SHA" --arg c "$CONCLUSION" \
+            '{type:"github.ci_failure", data:{repository:$repo, workflow:$wf, run_id:($run|tonumber), run_url:$url, branch:$br, head_sha:$sha, conclusion:$c}}')
+          ts=$(date +%s)
+          id="gh-${RUN_ID}-${RUN_ATTEMPT}"
+          sig=$(printf '%s.%s.%s' "$ts" "$id" "$body" | openssl dgst -sha256 -hmac "$OPENBOT_SECRET" -hex | sed 's/^.* //')
+          curl -fsS --retry 3 --retry-all-errors -X POST "$OPENBOT_URL" \
+            -H "content-type: application/json" \
+            -H "x-openbot-timestamp: $ts" \
+            -H "x-openbot-delivery-id: $id" \
+            -H "x-openbot-signature: sha256=$sig" \
+            --data-binary "$body"
